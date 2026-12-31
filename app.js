@@ -30,7 +30,7 @@ function relD(s) {
   if (n === 1) return 'Yesterday';
   return fmtD(s, { weekday: 'short', month: 'short', day: 'numeric' });
 }
-const fmtHM = h => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
+const fmtHM = h => { const m = Math.round(h * 60); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
 
 /* ---------- data ---------- */
 const SEED = [
@@ -44,7 +44,7 @@ const SEED = [
 function fresh() {
   return {
     v: 1,
-    settings: { calories: 2000, protein: 180, carbs: 200, fat: 65, goalWeight: '', sleepTarget: 8 },
+    settings: { calories: 2105, calAuto: true, protein: 180, carbs: 200, fat: 65, goalWeight: '', sleepTarget: 8 },
     exercises: SEED.flatMap(([g, l]) => l.map((n, i) => ({ id: 'x' + g.slice(0, 2) + i, name: n, group: g }))),
     workouts: {},   // date -> [{exId, sets:[{w, r}]}]
     foods: [],      // {id,name,brand,barcode,serving,grams,kcal,p,c,f,used}
@@ -78,6 +78,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) save(
 const exById = id => S.exercises.find(e => e.id === id);
 const foodById = id => S.foods.find(f => f.id === id);
 const recipeById = id => S.recipes.find(r => r.id === id);
+const macroKcal = s => r0((num(s.protein) || 0) * 4 + (num(s.carbs) || 0) * 4 + (num(s.fat) || 0) * 9);
+const calTarget = () => S.settings.calAuto ? macroKcal(S.settings) : (num(S.settings.calories) || 0);
 
 /* ---------- ui state ---------- */
 const ui = { trainDate: today(), fuelDate: today(), sleepDate: today(), exMetric: 'top', pickMode: 'log', draft: null, amt: null, foodCtx: 'log' };
@@ -282,19 +284,54 @@ const ICON = {
   scan: '<svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 8v8M11 8v8M14 8v8M17 8v8"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   bolt: '<svg viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>',
+  flame: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c4 0 7-2.8 7-6.8 0-3.4-2.2-5.6-3.6-7.4-.4 1.6-1.3 2.8-2.4 3.4C13.3 7.8 12 4.6 9.5 2c.3 3.2-1.6 5.3-3.1 7.3C5.2 11 5 12.6 5 15.2 5 19.2 8 22 12 22z"/></svg>',
+  target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" class="fillc"/></svg>',
 };
 function dateNav(key) {
   const d = ui[key];
   return `<div class="datenav"><button class="icon-btn" data-act="shiftDate" data-key="${key}" data-n="-1" aria-label="Previous day">‹</button><button class="dlabel" data-act="resetDate" data-key="${key}">${relD(d)}</button><button class="icon-btn" data-act="shiftDate" data-key="${key}" data-n="1" aria-label="Next day" ${d >= today() ? 'disabled' : ''}>›</button></div>`;
 }
 const bar = (v, t) => `<div class="bar${t && v > t ? ' over' : ''}"><i style="width:${t > 0 ? Math.min(100, v / t * 100) : 0}%"></i></div>`;
-const macro = (label, v, t) => `<div class="macro"><div class="ml"><span>${label}</span><span class="num">${r0(v)}<span class="muted"> / ${t || '–'} g</span></span></div>${bar(v, num(t))}</div>`;
+function ring(pct, size, sw, inner, color) {
+  const r = (size - sw) / 2, C = 2 * Math.PI * r, p = Math.max(0, Math.min(1, pct || 0)), c = size / 2;
+  return `<div class="ring" style="width:${size}px;height:${size}px"><svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" aria-hidden="true"><circle class="trk" cx="${c}" cy="${c}" r="${r}" stroke-width="${sw}"/>${p > 0 ? `<circle class="val" cx="${c}" cy="${c}" r="${r}" stroke-width="${sw}" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - p)).toFixed(1)}" style="--circ:${C.toFixed(1)}${color ? `;--rc:${color}` : ''}"/>` : ''}</svg><div class="in">${inner}</div></div>`;
+}
+const MAC = [['Protein', 'p', 'protein', '--mp'], ['Carbs', 'c', 'carbs', '--mcb'], ['Fat', 'f', 'fat', '--mf']];
+function macroRows(t, s) {
+  return MAC.map(([lbl, k, sk, col]) => {
+    const tg = num(s[sk]), v = t[k];
+    return `<div class="mrow" style="--mc:var(${col})"><div class="top"><span><i class="dotc"></i>${lbl}</span><span class="num"><b>${r0(v)}</b><span class="muted"> / ${tg || '–'}g</span></span></div><div class="bar"><i style="width:${tg ? Math.min(100, v / tg * 100) : 0}%"></i></div></div>`;
+  }).join('');
+}
 function fuelSummary(d) {
-  const t = dayTotals(d), s = S.settings, target = num(s.calories) || 0, rem = target - t.kcal;
-  return `<div class="row between"><div><div class="big num">${fmt(t.kcal)}</div><div class="muted sm">of ${fmt(target)} kcal</div></div>
-    <div class="right"><div class="mid num${rem < 0 ? ' warn' : ''}">${fmt(Math.abs(rem))}</div><div class="muted sm">${rem < 0 ? 'over' : 'left'}</div></div></div>
-    ${bar(t.kcal, target)}
-    <div class="macros">${macro('Protein', t.p, s.protein)}${macro('Carbs', t.c, s.carbs)}${macro('Fat', t.f, s.fat)}</div>`;
+  const t = dayTotals(d), s = S.settings, target = calTarget(), rem = target - t.kcal, over = rem < 0;
+  return `<div class="fuel-hero">${ring(target ? t.kcal / target : 0, 128, 11,
+      `<div class="mid num">${fmt(t.kcal)}</div><div class="muted sm">of ${fmt(target)} kcal</div><div class="sm num${over ? ' warn' : ''}" style="margin-top:3px;font-weight:600">${fmt(Math.abs(rem))} ${over ? 'over' : 'left'}</div>`,
+      over ? 'var(--down)' : null)}
+    <div class="mlist">${macroRows(t, s)}</div></div>`;
+}
+function mixHTML(s) {
+  const k = [(num(s.protein) || 0) * 4, (num(s.carbs) || 0) * 4, (num(s.fat) || 0) * 9], tot = k[0] + k[1] + k[2];
+  if (!tot) return '';
+  const pc = k.map(x => Math.round(x / tot * 100));
+  return `<div class="mix">${MAC.map(([, , , col], i) => `<i style="flex:${k[i] || 0.0001};background:var(${col})"></i>`).join('')}</div>
+    <div class="mix-l">${MAC.map(([lbl, , , col], i) => `<span><i class="dotc" style="--mc:var(${col})"></i>${lbl} ${pc[i]}%</span>`).join('')}</div>`;
+}
+function streak() {
+  const has = d => (S.workouts[d] || []).some(e => e.sets.some(validSet)) || S.weights[d] != null || S.sleep[d] != null || S.log.some(e => e.date === d);
+  let d = today(), n = 0;
+  if (!has(d)) d = addDays(d, -1);
+  while (has(d) && n < 3660) { n++; d = addDays(d, -1); }
+  return n;
+}
+function weekStrip() {
+  const t = today(); let cells = '', n = 0;
+  for (let i = 6; i >= 0; i--) {
+    const d = addDays(t, -i), on = (S.workouts[d] || []).some(e => e.sets.some(validSet));
+    if (on) n++;
+    cells += `<div><div class="d">${parseD(d).toLocaleDateString(undefined, { weekday: 'narrow' })}</div><div class="c${on ? ' on' : ''}${i === 0 ? ' today' : ''}">${parseD(d).getDate()}</div></div>`;
+  }
+  return { cells, n };
 }
 const sortedWeights = () => Object.keys(S.weights).sort().map(d => ({ d, y: S.weights[d] }));
 function weightOn(d) { // latest weigh-in on or before d
@@ -304,15 +341,20 @@ function weightOn(d) { // latest weigh-in on or before d
 /* ---------- views ---------- */
 function viewToday() {
   const t = today(), s = S.settings, y = parseD(t).getFullYear();
-  const doy = daysBetween(`${y}-01-01`, t) + 1;
-  let h = `<header class="hd"><div class="brand">Hone</div><div class="muted sm right">${fmtD(t, { weekday: 'long', month: 'short', day: 'numeric' })}<br>Day ${doy} of ${y}</div></header>`;
+  const doy = daysBetween(`${y}-01-01`, t) + 1, hr = new Date().getHours();
+  const greet = hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
+  const st = streak(), wk = weekStrip();
+  let h = `<header class="hd"><div><div class="brand">Hone</div><div class="greet">${greet} · Day ${doy} of ${y}</div></div>
+    <div class="row gap">${st ? `<span class="streak" title="Days in a row with something logged">${ICON.flame}${st}<span class="muted">${st === 1 ? 'day' : 'days'}</span></span>` : ''}<button class="icon-btn goal-btn" data-act="editGoals" aria-label="Edit goals">${ICON.target}</button></div></header>`;
+
+  h += `<button class="card" data-act="nav" data-to="#train"><div class="card-hd"><h3>This week</h3><span class="muted sm">${plural(wk.n, 'workout')}</span></div><div class="week">${wk.cells}</div></button>`;
 
   h += `<button class="card" data-act="nav" data-to="#fuel"><div class="card-hd"><h3>Fuel</h3><span class="muted sm">›</span></div>${fuelSummary(t)}</button>`;
 
   // Training insights
   const dates = Object.keys(S.workouts).filter(d => d <= t && S.workouts[d].some(e => e.sets.some(validSet))).sort();
   const ld = dates[dates.length - 1];
-  h += `<button class="card" data-act="nav" data-to="#train"><div class="card-hd"><h3>Train</h3><span class="muted sm">${ld ? (ld === t ? 'Today' : 'Last · ' + relD(ld)) : ''} ›</span></div>`;
+  h += `<button class="card" data-act="nav" data-to="#train"><div class="card-hd"><h3>Progress</h3><span class="muted sm">${ld ? (ld === t ? 'Today' : 'Last · ' + relD(ld)) : ''} ›</span></div>`;
   if (!ld) h += `<div class="muted">No workouts yet. Log your first one in Train.</div>`;
   else {
     S.workouts[ld].filter(e => e.sets.some(validSet)).forEach(e => {
@@ -324,16 +366,17 @@ function viewToday() {
   h += `</button>`;
 
   // Body + sleep
-  const w = weightOn(t), w7 = weightOn(addDays(t, -7)), goal = num(s.goalWeight);
+  const w = weightOn(t), w7 = weightOn(addDays(t, -7)), goal = num(s.goalWeight), first = sortedWeights()[0];
   const sl = S.sleep[t], tgt = num(s.sleepTarget) || 8;
-  h += `<div class="stats" style="grid-template-columns:1fr 1fr;margin:0 0 12px;gap:12px">
-    <button class="card" style="margin:0" data-act="nav" data-to="#me"><h3>Weight</h3>
+  const gp = w && goal && first && first.y !== goal ? Math.max(0, Math.min(1, (first.y - w.y) / (first.y - goal))) : null;
+  h += `<div class="duo">
+    <button class="card" data-act="nav" data-to="#me"><h3>Weight</h3>
       <div class="mid num">${w ? r1(w.y) : '—'}<span class="unit"> lb</span></div>
       <div class="muted sm">${w && w7 && w7.d !== w.d ? `${sign(r1(w.y - w7.y))}${Math.abs(r1(w.y - w7.y))} lb vs 7d ago` : w ? 'Keep weighing in' : 'Log a weigh-in'}</div>
-      ${w && goal ? `<div class="muted sm">${r1(Math.abs(w.y - goal))} lb to goal</div>` : ''}</button>
-    <button class="card" style="margin:0" data-act="nav" data-to="#sleep"><h3>Sleep</h3>
-      <div class="mid num">${sl != null ? fmtHM(sl) : '—'}</div>
-      <div class="sm">${sl != null ? (sl >= tgt ? '<span class="pill on" style="padding:2px 8px;margin-top:4px">On target</span>' : '<span class="pill off" style="padding:2px 8px;margin-top:4px">Off target</span>') : '<span class="muted">Log last night</span>'}</div></button>
+      ${gp != null ? `<div class="bar goalbar"><i style="width:${gp * 100}%"></i></div><div class="muted sm">${r1(Math.abs(w.y - goal))} lb to ${fmt(goal)}</div>` : goal ? '' : `<div class="sm" style="color:var(--accent);margin-top:6px">Set a goal ›</div>`}</button>
+    <button class="card" data-act="nav" data-to="#sleep"><h3>Sleep</h3>
+      <div class="row gap">${ring(sl != null ? sl / tgt : 0, 54, 6, `<span class="sm num" style="font-weight:600">${sl != null ? r1(sl) : '—'}</span>`)}
+      <div class="sm">${sl != null ? (sl >= tgt ? '<span class="on-t">On target</span>' : `<span class="off-t">${fmtHM(tgt - sl)} short</span>`) : '<span class="muted">Log last night</span>'}</div></div></button>
   </div>`;
   return h;
 }
@@ -393,15 +436,17 @@ function viewExercise(id) {
 function viewFuel() {
   const d = ui.fuelDate, items = S.log.filter(e => e.date === d);
   let h = `<header class="hd"><h1>Fuel</h1>${dateNav('fuelDate')}</header>
-    <div class="card">${fuelSummary(d)}</div>
+    <div class="card">${fuelSummary(d)}<div class="right" style="margin:6px -6px -8px 0"><button class="ghost sm" data-act="editGoals">Edit targets</button></div></div>
     <div class="tiles"><button class="tile" data-act="scan" data-mode="log">${ICON.scan}Scan</button><button class="tile" data-act="addFood">${ICON.plus}Add food</button><button class="tile" data-act="quickAdd">${ICON.bolt}Quick add</button></div>`;
+  h += `<div class="sec-hd"><h3>Recipes</h3>${S.recipes.length ? `<button data-act="nav" data-to="#fuel/recipes">Manage ›</button>` : ''}</div>
+    <div class="rscroll">${S.recipes.slice().sort((a, b) => (b.used || 0) - (a.used || 0)).map(r => { const p = recipeItem(r).base; return `<button class="chipcard" data-act="logRecipe" data-id="${r.id}"><span class="nm">${esc(r.name)}</span><span class="kc num">${fmt(p.kcal)} kcal · ${r0(p.p)}g protein</span><span class="go">+ Log</span></button>`; }).join('')}
+      <button class="chipcard new" data-act="nav" data-to="#fuel/recipe/new">${ICON.plus}<span>New recipe</span></button></div>`;
   h += `<div class="card"><h3>${d === today() ? 'Eaten today' : 'Eaten'}</h3>${items.length ? `<div class="list">${items.map(e => `<button class="log-row" data-act="editLog" data-id="${e.id}"><div><div>${esc(e.name)}</div><div class="muted sm">${esc(amountLabel(e))} · P ${r0(e.p)} · C ${r0(e.c)} · F ${r0(e.f)}</div></div><div class="num">${fmt(e.kcal)}</div></button>`).join('')}</div>` : '<div class="muted">Nothing logged yet.</div>'}</div>`;
-  h += `<button class="link-row" data-act="nav" data-to="#fuel/recipes"><span>Recipes</span><span class="muted sm">${S.recipes.length}</span>›</button>
-    <button class="link-row" data-act="nav" data-to="#fuel/foods"><span>My foods</span><span class="muted sm">${S.foods.length}</span>›</button>`;
+  h += `<button class="link-row" data-act="nav" data-to="#fuel/foods"><span>My foods</span><span class="muted sm">${S.foods.length}</span>›</button>`;
   const pts = [];
   for (let i = 13; i >= 0; i--) { const x = addDays(d, -i); const k = dayTotals(x).kcal; pts.push({ d: x, y: S.log.some(e => e.date === x) ? r0(k) : null }); }
   const logged = pts.filter(p => p.y != null);
-  h += `<div class="card"><div class="card-hd"><h3>Last 14 days</h3><span class="muted sm">${logged.length ? `avg ${fmt(sum(logged, p => p.y) / logged.length)} kcal` : ''}</span></div>${barChart(pts, { target: S.settings.calories, unit: ' kcal', label: 'Calories, last 14 days', empty: 'Log food to see your calorie history.' })}</div>`;
+  h += `<div class="card"><div class="card-hd"><h3>Last 14 days</h3><span class="muted sm">${logged.length ? `avg ${fmt(sum(logged, p => p.y) / logged.length)} kcal` : ''}</span></div>${barChart(pts, { target: calTarget(), unit: ' kcal', label: 'Calories, last 14 days', empty: 'Log food to see your calorie history.' })}</div>`;
   return h;
 }
 
@@ -452,7 +497,7 @@ function viewSleep() {
   let h = `<header class="hd"><h1>Sleep</h1>${dateNav('sleepDate')}</header>
     <div class="card center"><div class="muted sm">${d === today() ? 'Last night' : 'Night before ' + fmtD(d, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
     <div class="stepper"><button class="step" data-act="sleepStep" data-n="-0.25" aria-label="Less">−</button>
-      <div class="hours"><input inputmode="decimal" value="${v != null ? r1(v * 100) / 100 : ''}" placeholder="—" data-change="sleepH" aria-label="Hours slept"><span class="muted sm">${v != null ? fmtHM(v) : 'hours'}</span></div>
+      ${ring(v != null ? v / tgt : 0, 176, 12, `<div class="hours"><input inputmode="decimal" value="${v != null ? r1(v * 100) / 100 : ''}" placeholder="—" data-change="sleepH" aria-label="Hours slept"><span class="muted sm">${v != null ? fmtHM(v) : 'hours'}</span></div>`, 'var(--sleep)')}
       <button class="step" data-act="sleepStep" data-n="0.25" aria-label="More">+</button></div>
     ${v != null ? (v >= tgt ? `<span class="pill on">✓ On target</span>` : `<span class="pill off">✕ Off · ${fmtHM(tgt - v)} short</span>`) : `<div class="muted sm">Target ${fmtHM(tgt)}. Tap ± or type the hours.</div>`}
     <details class="times"><summary>Use bed &amp; wake times</summary><form data-submit="sleepTimes" class="row gap"><label>Bed<input type="time" name="bed" value="23:00"></label><label>Wake<input type="time" name="wake" value="07:00"></label><button class="secondary sm" style="align-self:flex-end">Set</button></form></details>
@@ -480,13 +525,17 @@ function viewMe() {
       <div class="stat"><div class="k">vs 7 days ago</div><div class="v num">${last && w7 && w7.d !== last.d ? `${sign(r1(last.y - w7.y))}${Math.abs(r1(last.y - w7.y))}` : '—'}</div></div>
       <div class="stat"><div class="k">Since start</div><div class="v num">${last && first !== last ? `${sign(r1(last.y - first.y))}${Math.abs(r1(last.y - first.y))}` : '—'}</div></div>
       <div class="stat"><div class="k">To goal</div><div class="v num">${last && goal ? r1(Math.abs(last.y - goal)) : '—'}</div></div></div>
+    ${last && goal && first && first.y !== goal ? `<div class="bar goalbar" style="margin-top:14px"><i style="width:${Math.max(0, Math.min(100, (first.y - last.y) / (first.y - goal) * 100))}%"></i></div><div class="muted sm" style="margin-top:4px">${r0(Math.max(0, Math.min(100, (first.y - last.y) / (first.y - goal) * 100)))}% of the way from ${r1(first.y)} to ${fmt(goal)} lb</div>` : ''}
     ${lineChart(ws.filter(p => p.d >= addDays(t, -180)), { goal: s.goalWeight, unit: ' lb', label: 'Body weight', empty: 'Weigh in on 2+ days to see your trend.' })}
     ${ws.length ? `<details class="times"><summary>All weigh-ins</summary><div class="list">${ws.slice().reverse().slice(0, 60).map(p => `<div class="row-btn"><span>${relD(p.d)}</span><span class="row gap"><span class="num">${r1(p.y)} lb</span><button class="x" data-act="delWeight" data-d="${p.d}" aria-label="Delete">×</button></span></div>`).join('')}</div></details>` : ''}
     </div>`;
-  const field = (k, label, unit) => `<div class="setting"><span>${label}</span><span class="row gap"><input class="num-in" inputmode="decimal" value="${esc(s[k])}" data-change="setting" data-k="${k}" aria-label="${label}"><span class="muted sm" style="width:30px">${unit}</span></span></div>`;
-  h += `<div class="card"><h3>Goals</h3>
-    ${field('calories', 'Daily calories', 'kcal')}${field('protein', 'Protein', 'g')}${field('carbs', 'Carbs', 'g')}${field('fat', 'Fat', 'g')}
-    ${field('goalWeight', 'Goal weight', 'lb')}${field('sleepTarget', 'Sleep target', 'hrs')}</div>
+  const row = (label, val) => `<div class="setting"><span>${label}</span><span class="num gv">${val}</span></div>`;
+  h += `<div class="card"><div class="card-hd"><h3>Goals</h3><button class="primary sm" data-act="editGoals">Edit</button></div>
+    ${row('Goal weight', goal ? fmt(goal) + ' lb' : '<span class="muted">Not set</span>')}
+    ${row('Daily calories', `${fmt(calTarget())} kcal${s.calAuto ? ' <span class="muted sm">auto</span>' : ''}`)}
+    ${MAC.map(([lbl, , sk, col]) => row(`<i class="dotc" style="--mc:var(${col})"></i>${lbl}`, (num(s[sk]) || 0) + ' g')).join('')}
+    ${row('Sleep target', fmtHM(num(s.sleepTarget) || 8))}
+    <div style="margin-top:12px">${mixHTML(s)}</div></div>
     <div class="card"><h3>Data</h3>
       <p class="muted sm" style="margin-top:0">Everything is stored only on this phone. Export a backup now and then — save it to Drive or Files.</p>
       <button class="secondary block" data-act="exportData">Export backup</button>
@@ -514,7 +563,10 @@ function route() {
   $('#app').innerHTML = html;
   document.querySelectorAll('#tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === (['train', 'fuel', 'sleep', 'me'].includes(tab) ? tab : 'today')));
   bindCharts();
-  if (hash !== lastRoute) { window.scrollTo(0, 0); lastRoute = hash; }
+  if (hash !== lastRoute) {
+    window.scrollTo(0, 0); lastRoute = hash;
+    const app = $('#app'); app.classList.add('anim'); clearTimeout(route.t); route.t = setTimeout(() => app.classList.remove('anim'), 1200);
+  }
 }
 const render = route;
 function go(h, replace) {
@@ -592,7 +644,7 @@ function amountSheet(item, opts = {}) {
   ui.amt = { item, amount: opts.amount ?? 1, unit, editId: opts.editId || null };
   const units = item.type === 'recipe' ? [['portion', 'portion']] : item.type === 'quick' ? [['serving', '× entry']] :
     [['serving', `serving (${item.serving})`]].concat(item.grams ? [['g', 'grams']] : []);
-  const backBtn = opts.editId ? '' : `<button class="ghost" data-act="backToPicker">‹</button>`;
+  const backBtn = opts.editId || opts.direct ? '' : `<button class="ghost" data-act="backToPicker">‹</button>`;
   openSheet(`${sheetHd(item.name, backBtn)}
     <div class="muted sm center">${item.brand ? esc(item.brand) + ' · ' : ''}${fmt(item.base.kcal)} kcal per ${esc(item.serving)}${item.grams ? ` (${r1(item.grams)} g)` : ''}</div>
     <div class="amt-row"><input id="amt" class="num-in" inputmode="decimal" value="${r1(ui.amt.amount * 100) / 100}" data-input="amt" aria-label="Amount">
@@ -767,6 +819,20 @@ const A = {
 
   // fuel
   addFood: () => foodPicker('log'),
+  logRecipe: d => { ui.pickMode = 'log'; amountSheet(recipeItem(recipeById(d.id)), { direct: true }); },
+  editGoals: () => {
+    const s = S.settings, v = k => esc(s[k] ?? '');
+    openSheet(`${sheetHd('Goals')}<form data-submit="saveGoals" class="form" id="goalform" autocomplete="off">
+      <label class="full">Goal weight (lb)<input name="goalWeight" inputmode="decimal" value="${v('goalWeight')}" placeholder="e.g. 185"></label>
+      <label><span><i class="dotc" style="--mc:var(--mp)"></i>Protein (g)</span><input name="protein" inputmode="decimal" value="${v('protein')}" data-input="goalM"></label>
+      <label><span><i class="dotc" style="--mc:var(--mcb)"></i>Carbs (g)</span><input name="carbs" inputmode="decimal" value="${v('carbs')}" data-input="goalM"></label>
+      <label><span><i class="dotc" style="--mc:var(--mf)"></i>Fat (g)</span><input name="fat" inputmode="decimal" value="${v('fat')}" data-input="goalM"></label>
+      <label>Daily calories<input name="calories" id="gcal" inputmode="decimal" value="${s.calAuto ? macroKcal(s) : v('calories')}" ${s.calAuto ? 'readonly' : ''}></label>
+      <label class="full switch"><input type="checkbox" name="calAuto" data-change="calAuto" ${s.calAuto ? 'checked' : ''}><span>Work out calories from macros<br><span class="muted">protein×4 + carbs×4 + fat×9</span></span></label>
+      <div class="full" id="gmix">${mixHTML(s)}</div>
+      <label class="full">Sleep target (hours)<input name="sleepTarget" inputmode="decimal" value="${v('sleepTarget')}"></label>
+      <button class="primary" style="grid-column:1/-1">Save goals</button></form>`);
+  },
   addIng: () => foodPicker('ing'),
   scan: d => { if (d.mode) ui.pickMode = d.mode; ui.foodCtx = ui.pickMode; scanSheet(); },
   newFood: d => { ui.foodCtx = d.ctx || 'log'; if (d.ctx && d.ctx !== 'manage') ui.pickMode = d.ctx; foodForm({}); },
@@ -884,6 +950,11 @@ const INPUT = {
   fq: t => { $('#flist').innerHTML = foodList(t.value); },
   amt: t => { ui.amt.amount = t.value; $('#amtprev').innerHTML = amtPrev(); },
   rname: t => { ui.draft.name = t.value; },
+  goalM: t => {
+    const f = t.form, s = { protein: f.protein.value, carbs: f.carbs.value, fat: f.fat.value };
+    if (f.calAuto.checked) f.calories.value = macroKcal(s);
+    $('#gmix').innerHTML = mixHTML(s);
+  },
   ryield: t => { ui.draft.yields = t.value; $('#rper').innerHTML = recipePer(); },
 };
 const CHANGE = {
@@ -892,6 +963,11 @@ const CHANGE = {
     a.unit = t.value;
     a.amount = r1(a.unit === 'g' ? sv * a.item.grams : sv);
     $('#amt').value = a.amount; $('#amtprev').innerHTML = amtPrev();
+  },
+  calAuto: t => {
+    const f = t.form; f.calories.readOnly = t.checked;
+    if (t.checked) f.calories.value = macroKcal({ protein: f.protein.value, carbs: f.carbs.value, fat: f.fat.value });
+    else f.calories.focus();
   },
   setting: t => { const v = t.value.trim(); S.settings[t.dataset.k] = v === '' ? '' : (num(v) ?? ''); save(); },
   sleepH: t => {
@@ -912,6 +988,13 @@ const SUBMIT = {
     save();
     if (ui.foodCtx === 'manage') { closeSheet(); toast('Food saved'); render(); }
     else amountSheet(foodItem(food));
+  },
+  saveGoals: f => {
+    const g = k => { const v = num(f[k].value); return v == null ? '' : v; };
+    const s = S.settings;
+    Object.assign(s, { goalWeight: g('goalWeight'), protein: g('protein'), carbs: g('carbs'), fat: g('fat'), sleepTarget: g('sleepTarget') || 8, calAuto: f.calAuto.checked });
+    s.calories = s.calAuto ? macroKcal(s) : g('calories');
+    save(); closeSheet(); toast('Goals saved'); render();
   },
   saveQuick: f => {
     const fd = new FormData(f), kcal = num(fd.get('kcal'));
