@@ -1,7 +1,7 @@
 // Hone service worker.
 // Online: always fetch the newest app files (so updates show up on the next open) and cache them.
 // Offline: serve the cached copy, so the app works with no connection.
-const CACHE = 'hone-v2';
+const CACHE = 'hone-v3';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

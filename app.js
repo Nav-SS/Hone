@@ -44,7 +44,8 @@ const SEED = [
 function fresh() {
   return {
     v: 1,
-    settings: { calories: 2105, calAuto: true, protein: 180, carbs: 200, fat: 65, goalWeight: '', sleepTarget: 8 },
+    settings: { calories: 2105, calAuto: true, protein: 180, carbs: 200, fat: 65, fiber: 30, goalWeight: '', sleepTarget: 8, ranges: null },
+    profile: { sex: '', age: '', ft: '', inch: '', workouts: 4, daily: 'desk', pace: 'moderate' },
     exercises: SEED.flatMap(([g, l]) => l.map((n, i) => ({ id: 'x' + g.slice(0, 2) + i, name: n, group: g }))),
     workouts: {},   // date -> [{exId, sets:[{w, r}]}]
     foods: [],      // {id,name,brand,barcode,serving,grams,kcal,p,c,f,used}
@@ -59,7 +60,7 @@ function load() {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const d = JSON.parse(raw), f = fresh();
-      return Object.assign(f, d, { settings: Object.assign(f.settings, d.settings || {}) });
+      return Object.assign(f, d, { settings: Object.assign(f.settings, d.settings || {}), profile: Object.assign(f.profile, d.profile || {}) });
     }
   } catch (e) { /* fall through */ }
   return fresh();
@@ -161,15 +162,18 @@ function weekStats(end) {
 }
 
 /* ---------- nutrition helpers ---------- */
-const ZERO = { kcal: 0, p: 0, c: 0, f: 0 };
-const scale = (m, k) => ({ kcal: m.kcal * k, p: m.p * k, c: m.c * k, f: m.f * k });
-const add = (a, b) => ({ kcal: a.kcal + b.kcal, p: a.p + b.p, c: a.c + b.c, f: a.f + b.f });
+const ZERO = { kcal: 0, p: 0, c: 0, f: 0, fib: 0 };
+const scale = (m, k) => ({ kcal: m.kcal * k, p: m.p * k, c: m.c * k, f: m.f * k, fib: (m.fib || 0) * k });
+const add = (a, b) => ({ kcal: a.kcal + b.kcal, p: a.p + b.p, c: a.c + b.c, f: a.f + b.f, fib: (a.fib || 0) + (b.fib || 0) });
+const MEALS = [['breakfast', 'Breakfast'], ['lunch', 'Lunch'], ['dinner', 'Dinner'], ['snack', 'Snacks']];
+const mealNow = () => { const d = new Date(), h = d.getHours() + d.getMinutes() / 60; return h < 10.5 ? 'breakfast' : h < 14.5 ? 'lunch' : h < 17 ? 'snack' : h < 21.5 ? 'dinner' : 'snack'; };
+const mealOf = e => MEALS.some(([k]) => k === e.meal) ? e.meal : 'snack';
 const dayTotals = d => S.log.filter(e => e.date === d).reduce(add, { ...ZERO });
 function recipeTotals(r) {
   return r.items.reduce((t, it) => { const f = foodById(it.foodId); return f ? add(t, scale(f, it.servings)) : t; }, { ...ZERO });
 }
 function foodItem(f) {
-  return { type: 'food', ref: f.id, name: f.name, brand: f.brand, serving: f.serving || '1 serving', grams: num(f.grams), base: { kcal: f.kcal, p: f.p, c: f.c, f: f.f } };
+  return { type: 'food', ref: f.id, name: f.name, brand: f.brand, serving: f.serving || '1 serving', grams: num(f.grams), base: { kcal: f.kcal, p: f.p, c: f.c, f: f.f, fib: f.fib || 0 } };
 }
 function recipeItem(r) {
   return { type: 'recipe', ref: r.id, name: r.name, serving: 'portion', grams: null, base: scale(recipeTotals(r), 1 / (num(r.yields) || 1)) };
@@ -199,7 +203,7 @@ function lineChart(pts, o = {}) {
   const W = 340, H = o.h || 150, L = 38, R = 14, T = 12, B = 22;
   const t0 = parseD(pts[0].d).getTime(), t1 = parseD(pts[pts.length - 1].d).getTime(), span = Math.max(1, t1 - t0);
   const goal = num(o.goal);
-  const ys = pts.map(p => p.y).concat(goal != null ? [goal] : []);
+  const ys = pts.flatMap(p => p.raw != null ? [p.y, p.raw] : [p.y]).concat(goal != null ? [goal] : []);
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
   if (y0 === y1) { y0 -= 1; y1 += 1; }
   const pad = (y1 - y0) * .12; y0 -= pad; y1 += pad;
@@ -213,6 +217,7 @@ function lineChart(pts, o = {}) {
   return `<div class="chart" data-chart="${id}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.label || 'Trend')}">
     ${ticks.map(v => `<line class="grid" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text class="axis" x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">${fmt(v)}</text>`).join('')}
     <path class="area" d="${area}" opacity=".6"/>
+    ${o.dots ? co.map(c => `<circle class="rawdot" cx="${c.x.toFixed(1)}" cy="${Y(c.p.raw).toFixed(1)}" r="2.5"/>`).join('') : ''}
     ${goal != null ? `<line class="goal" x1="${L}" x2="${W - R}" y1="${Y(goal)}" y2="${Y(goal)}"/><text class="goal-l" x="${W - R}" y="${Y(goal) - 4}" text-anchor="end">Goal ${fmt(goal)}</text>` : ''}
     <path class="line" d="${path}"/>
     <circle class="dot" cx="${last.x}" cy="${last.y}" r="4"/>
@@ -283,6 +288,7 @@ function bindCharts() {
 const ICON = {
   scan: '<svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 8v8M11 8v8M14 8v8M17 8v8"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  search: '<svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>',
   bolt: '<svg viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>',
   flame: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c4 0 7-2.8 7-6.8 0-3.4-2.2-5.6-3.6-7.4-.4 1.6-1.3 2.8-2.4 3.4C13.3 7.8 12 4.6 9.5 2c.3 3.2-1.6 5.3-3.1 7.3C5.2 11 5 12.6 5 15.2 5 19.2 8 22 12 22z"/></svg>',
   target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" class="fillc"/></svg>',
@@ -301,7 +307,7 @@ function macroRows(t, s) {
   return MAC.map(([lbl, k, sk, col]) => {
     const tg = num(s[sk]), v = t[k];
     return `<div class="mrow" style="--mc:var(${col})"><div class="top"><span><i class="dotc"></i>${lbl}</span><span class="num"><b>${r0(v)}</b><span class="muted"> / ${tg || '–'}g</span></span></div><div class="bar"><i style="width:${tg ? Math.min(100, v / tg * 100) : 0}%"></i></div></div>`;
-  }).join('');
+  }).join('') + `<div class="mrow" style="--mc:var(--mfib)"><div class="top"><span><i class="dotc"></i>Fiber</span><span class="num"><b>${r0(t.fib || 0)}</b><span class="muted"> / ${num(s.fiber) || '–'}g</span></span></div><div class="bar"><i style="width:${num(s.fiber) ? Math.min(100, (t.fib || 0) / num(s.fiber) * 100) : 0}%"></i></div></div>`;
 }
 function fuelSummary(d) {
   const t = dayTotals(d), s = S.settings, target = calTarget(), rem = target - t.kcal, over = rem < 0;
@@ -334,6 +340,90 @@ function weekStrip() {
   return { cells, n };
 }
 const sortedWeights = () => Object.keys(S.weights).sort().map(d => ({ d, y: S.weights[d] }));
+function trendPts(ws) {
+  return ws.map(p => {
+    const lo = addDays(p.d, -6), win = ws.filter(q => q.d >= lo && q.d <= p.d), avg = sum(win, q => q.y) / win.length;
+    return { d: p.d, y: r1(avg), raw: p.y, label: `${r1(p.y)} lb · 7-day avg ${r1(avg)}` };
+  });
+}
+function trendRate(ws) {
+  const t = trendPts(ws).filter(p => p.d >= addDays(today(), -28));
+  if (t.length < 3 || daysBetween(t[0].d, t[t.length - 1].d) < 7) return null;
+  const xs = t.map(p => daysBetween(t[0].d, p.d)), ys = t.map(p => p.y), n = xs.length;
+  const mx = sum(xs, x => x) / n, my = sum(ys, y => y) / n;
+  const den = sum(xs, x => (x - mx) ** 2); if (!den) return null;
+  const slope = xs.reduce((a, x, i) => a + (x - mx) * (ys[i] - my), 0) / den;
+  return { perWeek: slope * 7, avg: ys[n - 1] };
+}
+function etaText(ws, goal) {
+  const tr = trendRate(ws); if (!tr) return '';
+  const r = tr.perWeek; let out = `Trend: ${sign(r1(r))}${Math.abs(r1(r))} lb/week`;
+  if (goal && Math.abs(r) >= 0.05) {
+    const toGo = goal - tr.avg;
+    if (Math.abs(toGo) <= 0.5) out += ' · you are at your goal';
+    else if (toGo / r > 0) out += ` · at this pace you reach ${fmt(goal)} lb around ${fmtD(addDays(today(), Math.round(toGo / r * 7)), { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    else out += ' · currently moving away from your goal';
+  }
+  return out;
+}
+const PACES = { steady: [0.005, 'Steady'], moderate: [0.0075, 'Moderate'], aggressive: [0.01, 'Aggressive'] };
+const DAILY = { desk: [1.2, 'Desk job / mostly sitting'], feet: [1.35, 'On my feet a lot'], physical: [1.5, 'Physical job'] };
+function computePlan(p, cur, goal) {
+  const age = num(p.age), ft = num(p.ft), inch = num(p.inch) || 0, wk = num(p.workouts) || 0, g = num(goal);
+  if (!p.sex || !(age > 0) || !(ft > 0) || !(cur > 0)) return null;
+  const kg = cur * 0.45359, cm = (ft * 12 + inch) * 2.54;
+  const bmr = 10 * kg + 6.25 * cm - 5 * age + (p.sex === 'm' ? 5 : -161);
+  const tdee = bmr * Math.min(2, (DAILY[p.daily] || DAILY.desk)[0] + 0.035 * wk);
+  const floor = Math.max(p.sex === 'm' ? 1500 : 1200, Math.round(bmr * 0.9));
+  let mode = 'maintain', cal = tdee, weekly = 0, clamped = false;
+  if (g && g < cur - 0.5) {
+    mode = 'lose'; weekly = cur * (PACES[p.pace] || PACES.moderate)[0]; cal = tdee - weekly * 500;
+    if (cal < floor) { cal = floor; weekly = Math.max(0, (tdee - cal) / 500); clamped = true; }
+  } else if (g && g > cur + 0.5) { mode = 'gain'; weekly = cur * 0.0025; cal = tdee + weekly * 500; }
+  cal = Math.round(cal / 10) * 10;
+  const ref = mode === 'lose' ? g : cur, r5 = x => Math.max(0, Math.round(x / 5) * 5);
+  const pro = [r5(ref * 0.8), r5(ref * 0.9), r5(ref * 1.0)];
+  const fat = [r5(Math.max(ref * 0.3, cal * 0.2 / 9)), r5(Math.max(ref * 0.35, cal * 0.25 / 9)), r5(Math.max(ref * 0.4, cal * 0.3 / 9))];
+  const carb = [r5((cal - pro[2] * 4 - fat[2] * 9) / 4), r5((cal - pro[1] * 4 - fat[1] * 9) / 4), r5((cal - pro[0] * 4 - fat[0] * 9) / 4)];
+  const fm = Math.round(14 * cal / 1000), fib = [Math.round(fm * 0.85), fm, Math.round(fm * 1.3)];
+  let weeks = null;
+  if (mode === 'lose' && weekly > 0) weeks = Math.log(g / cur) / Math.log(1 - weekly / cur);
+  else if (mode === 'gain') weeks = (g - cur) / weekly;
+  const date = weeks != null && isFinite(weeks) && weeks > 0 ? addDays(today(), Math.round(weeks * 7)) : null;
+  const warn = [];
+  if (clamped) warn.push(`Calories are held at ${fmt(cal)} so they don't go below a safe minimum, so you'll lose slower than this pace.`);
+  if (carb[1] < 100) warn.push('Carbs come out very low at this calorie level. A slower pace leaves more room.');
+  return { bmr: r0(bmr), tdee: r0(tdee), mode, weekly, cal, pro, fat, carb, fib, date, weeks, warn, cur, goal: g, deficit: r0(tdee - cal) };
+}
+const dateLong = d => fmtD(d, { month: 'short', day: 'numeric', year: 'numeric' });
+function planSummary(R, goal) {
+  const what = R.mode === 'lose' ? `Lose about ${r1(R.weekly)} lb/week${R.date && goal ? `, reaching ${fmt(goal)} lb around ${dateLong(R.date)}` : ''}.`
+    : R.mode === 'gain' ? `Gain about ${r1(R.weekly)} lb/week.` : 'Maintain your weight.';
+  return `${what} Estimated burn ${fmt(R.tdee)} kcal/day. Plan made ${fmtD(R.made)}.`;
+}
+function planRead() {
+  const f = $('#planform'); if (!f) return null;
+  return { p: { sex: f.sex.value, age: f.age.value, ft: f.ft.value, inch: f.inch.value, workouts: f.workouts.value, daily: f.daily.value, pace: ui.planPace }, cur: num(f.cur.value), goal: num(f.goal.value) };
+}
+function planUpdate() {
+  const st = planRead(); if (!st) return;
+  const { p, cur, goal } = st, res = computePlan(p, cur, goal);
+  const losing = goal && cur && goal < cur - 0.5;
+  $('#paces').innerHTML = losing ? Object.entries(PACES).map(([k, [, l]]) => {
+    const r = computePlan({ ...p, pace: k }, cur, goal);
+    return `<button type="button" class="pace${k === ui.planPace ? ' on' : ''}" data-act="pickPace" data-p="${k}"><b>${l}</b><span>${r ? `−${r1(r.weekly)} lb/wk${r.date ? ' · ' + dateLong(r.date) : ''}` : `${PACES[k][0] * 100}% of body weight / wk`}</span></button>`;
+  }).join('') : `<div class="muted sm">${goal && cur ? (goal > cur ? 'Goal is above your current weight, so this plans a slow lean gain.' : 'Goal matches your current weight, so this plans maintenance.') : 'Enter your current and goal weight to choose a pace.'}</div>`;
+  $('#applybtn').disabled = !res;
+  if (!res) { $('#planres').innerHTML = `<div class="planres muted sm">Fill in sex, age, height and current weight to see your targets.</div>`; return; }
+  const row = (lbl, col, a, u) => `<div class="prow"><span><i class="dotc" style="--mc:var(${col})"></i>${lbl}</span><span class="num"><b>${fmt(a[1])}${u}</b><span class="rg">${fmt(a[0])}–${fmt(a[2])}</span></span></div>`;
+  const how = res.mode === 'lose' ? `A ${fmt(res.deficit)} kcal daily deficit, about ${r1(res.weekly)} lb a week.${res.date ? ` Goal around <b>${dateLong(res.date)}</b> (${Math.round(res.weeks)} weeks).` : ''}`
+    : res.mode === 'gain' ? `A small surplus, about ${r1(res.weekly)} lb a week.${res.date ? ` Goal around <b>${dateLong(res.date)}</b>.` : ''}` : 'Eating at maintenance.';
+  $('#planres').innerHTML = `<div class="planres">
+    <div class="pr-top"><div><div class="k">Estimated daily burn</div><div class="v num">${fmt(res.tdee)}</div></div><div><div class="k">Daily target</div><div class="v num acc">${fmt(res.cal)} <span class="sm">kcal</span></div></div></div>
+    <div class="sm" style="color:var(--text-2);margin-bottom:8px">${how}</div>
+    ${row('Protein', '--mp', res.pro, ' g')}${row('Carbs', '--mcb', res.carb, ' g')}${row('Fat', '--mf', res.fat, ' g')}${row('Fiber', '--mfib', res.fib, ' g')}
+    ${res.warn.map(w => `<div class="warn-note">${esc(w)}</div>`).join('')}</div>`;
+}
 function weightOn(d) { // latest weigh-in on or before d
   const w = sortedWeights().filter(p => p.d <= d); return w.length ? w[w.length - 1] : null;
 }
@@ -372,7 +462,7 @@ function viewToday() {
   h += `<div class="duo">
     <button class="card" data-act="nav" data-to="#me"><h3>Weight</h3>
       <div class="mid num">${w ? r1(w.y) : '—'}<span class="unit"> lb</span></div>
-      <div class="muted sm">${w && w7 && w7.d !== w.d ? `${sign(r1(w.y - w7.y))}${Math.abs(r1(w.y - w7.y))} lb vs 7d ago` : w ? 'Keep weighing in' : 'Log a weigh-in'}</div>
+      <div class="muted sm">${(() => { const tr = trendRate(sortedWeights()); return tr ? `${sign(r1(tr.perWeek))}${Math.abs(r1(tr.perWeek))} lb/week trend` : w && w7 && w7.d !== w.d ? `${sign(r1(w.y - w7.y))}${Math.abs(r1(w.y - w7.y))} lb vs 7d ago` : w ? 'Keep weighing in' : 'Log a weigh-in'; })()}</div>
       ${gp != null ? `<div class="bar goalbar"><i style="width:${gp * 100}%"></i></div><div class="muted sm">${r1(Math.abs(w.y - goal))} lb to ${fmt(goal)}</div>` : goal ? '' : `<div class="sm" style="color:var(--accent);margin-top:6px">Set a goal ›</div>`}</button>
     <button class="card" data-act="nav" data-to="#sleep"><h3>Sleep</h3>
       <div class="row gap">${ring(sl != null ? sl / tgt : 0, 54, 6, `<span class="sm num" style="font-weight:600">${sl != null ? r1(sl) : '—'}</span>`)}
@@ -384,13 +474,20 @@ function viewToday() {
 function viewTrain() {
   const d = ui.trainDate, entries = S.workouts[d] || [];
   let h = `<header class="hd"><h1>Train</h1>${dateNav('trainDate')}</header>`;
-  if (!entries.length) h += `<div class="empty">Nothing logged ${d === today() ? 'today' : 'this day'}.</div>`;
+  const recent = Object.keys(S.workouts).filter(x => x !== d && S.workouts[x].some(e => e.sets.some(validSet))).sort().reverse().slice(0, 8);
+  const names = x => { const w = S.workouts[x].filter(e => e.sets.some(validSet)); return esc(w.map(e => exById(e.exId)?.name).filter(Boolean).slice(0, 3).join(', ')) + (w.length > 3 ? '…' : ''); };
+  if (!entries.length) {
+    h += `<div class="empty" style="padding:20px 0 16px">Nothing logged ${d === today() ? 'today' : 'this day'}.</div>`;
+    if (recent.length) h += `<div class="card"><h3>Repeat a recent session</h3><div class="list">${recent.slice(0, 4).map(x => `<button class="row-btn" data-act="repeatSession" data-d="${x}"><span>${relD(x)}<small>${names(x)}</small></span><span class="go-sm">Repeat</span></button>`).join('')}</div></div>`;
+  } else if (entries.some(e => e.sets.some(st => st.r === '') && lastSetsBefore(e.exId, d))) {
+    h += `<div class="hint">Tip: tap a set number to fill in last time's numbers.</div>`;
+  }
   entries.forEach((e, i) => {
     const ex = exById(e.exId), prev = lastSetsBefore(e.exId, d);
     const ph = (j, k) => { const v = prev ? (prev[j] || prev[prev.length - 1])[k] : ''; return k === 'w' && prev && v === '' ? 'BW' : v; };
     h += `<section class="card ex"><div class="row between"><button class="link-title" data-act="openEx" data-id="${e.exId}">${esc(ex?.name || 'Exercise')} <span class="muted">›</span></button><button class="ghost sm" data-act="rmEntry" data-i="${i}">Remove</button></div>
       <div class="sets-head muted sm"><span class="center">Set</span><span class="center">lb</span><span class="center">Reps</span><span></span></div>
-      ${e.sets.map((s, j) => `<div class="set"><span class="n">${j + 1}</span>
+      ${e.sets.map((s, j) => `<div class="set"><button class="n" data-act="fillSet" data-i="${i}" data-j="${j}" aria-label="Fill set ${j + 1} from last time">${j + 1}</button>
         <input class="num-in" inputmode="decimal" data-input="set" data-i="${i}" data-j="${j}" data-k="w" value="${esc(s.w)}" placeholder="${esc(ph(j, 'w'))}" aria-label="Weight set ${j + 1}">
         <input class="num-in" inputmode="numeric" data-input="set" data-i="${i}" data-j="${j}" data-k="r" value="${esc(s.r)}" placeholder="${esc(ph(j, 'r'))}" aria-label="Reps set ${j + 1}">
         <button class="x" data-act="rmSet" data-i="${i}" data-j="${j}" aria-label="Remove set">×</button></div>`).join('')}
@@ -398,11 +495,10 @@ function viewTrain() {
       <div class="cmp" id="cmp-${i}">${cmpHTML(e.exId, d)}</div></section>`;
   });
   h += `<button class="primary block" data-act="pickEx">+ Add exercise</button>`;
-  const recent = Object.keys(S.workouts).filter(x => x !== d && S.workouts[x].some(e => e.sets.some(validSet))).sort().reverse().slice(0, 8);
-  if (recent.length) {
+  if (recent.length && entries.length) {
     h += `<div class="card" style="margin-top:16px"><h3>Recent sessions</h3><div class="list">${recent.map(x => {
       const w = S.workouts[x].filter(e => e.sets.some(validSet));
-      return `<button class="row-btn" data-act="gotoTrainDate" data-d="${x}"><span>${relD(x)}<small>${esc(w.map(e => exById(e.exId)?.name).filter(Boolean).slice(0, 3).join(', '))}${w.length > 3 ? '…' : ''}</small></span><span class="muted sm">${sum(w, e => metrics(e.sets).sets)} sets</span></button>`;
+      return `<div class="rs-row"><button class="row-btn" data-act="gotoTrainDate" data-d="${x}"><span>${relD(x)}<small>${names(x)}</small></span><span class="muted sm">${sum(w, e => metrics(e.sets).sets)} sets</span></button><button class="go-sm" data-act="repeatSession" data-d="${x}">Repeat</button></div>`;
     }).join('')}</div></div>`;
   }
   return h;
@@ -441,7 +537,12 @@ function viewFuel() {
   h += `<div class="sec-hd"><h3>Recipes</h3>${S.recipes.length ? `<button data-act="nav" data-to="#fuel/recipes">Manage ›</button>` : ''}</div>
     <div class="rscroll">${S.recipes.slice().sort((a, b) => (b.used || 0) - (a.used || 0)).map(r => { const p = recipeItem(r).base; return `<button class="chipcard" data-act="logRecipe" data-id="${r.id}"><span class="nm">${esc(r.name)}</span><span class="kc num">${fmt(p.kcal)} kcal · ${r0(p.p)}g protein</span><span class="go">+ Log</span></button>`; }).join('')}
       <button class="chipcard new" data-act="nav" data-to="#fuel/recipe/new">${ICON.plus}<span>New recipe</span></button></div>`;
-  h += `<div class="card"><h3>${d === today() ? 'Eaten today' : 'Eaten'}</h3>${items.length ? `<div class="list">${items.map(e => `<button class="log-row" data-act="editLog" data-id="${e.id}"><div><div>${esc(e.name)}</div><div class="muted sm">${esc(amountLabel(e))} · P ${r0(e.p)} · C ${r0(e.c)} · F ${r0(e.f)}</div></div><div class="num">${fmt(e.kcal)}</div></button>`).join('')}</div>` : '<div class="muted">Nothing logged yet.</div>'}</div>`;
+  const yItems = S.log.filter(e => e.date === addDays(d, -1));
+  h += `<div class="card meals">${MEALS.map(([k, l]) => {
+    const list = items.filter(e => mealOf(e) === k);
+    return `<div class="meal"><div class="meal-hd"><span>${l}</span><span class="row gap"><span class="muted sm num">${list.length ? fmt(sum(list, e => e.kcal)) + ' kcal' : ''}</span><button class="addm" data-act="addFood" data-meal="${k}" aria-label="Add to ${l}">+</button></span></div>${list.map(e => `<button class="log-row" data-act="editLog" data-id="${e.id}"><div><div>${esc(e.name)}</div><div class="muted sm">${esc(amountLabel(e))} · P ${r0(e.p)} · C ${r0(e.c)} · F ${r0(e.f)}</div></div><div class="num">${fmt(e.kcal)}</div></button>`).join('')}</div>`;
+  }).join('')}
+    ${!items.length && yItems.length ? `<button class="secondary block" data-act="copyDay" style="margin-top:12px">Copy yesterday's food · ${plural(yItems.length, 'item')} · ${fmt(sum(yItems, e => e.kcal))} kcal</button>` : ''}</div>`;
   h += `<button class="link-row" data-act="nav" data-to="#fuel/foods"><span>My foods</span><span class="muted sm">${S.foods.length}</span>›</button>`;
   const pts = [];
   for (let i = 13; i >= 0; i--) { const x = addDays(d, -i); const k = dayTotals(x).kcal; pts.push({ d: x, y: S.log.some(e => e.date === x) ? r0(k) : null }); }
@@ -472,7 +573,7 @@ function viewRecipe(id) {
     <div class="card"><h3>Ingredients</h3>${dr.items.length ? dr.items.map((it, i) => {
       const f = foodById(it.foodId);
       const m = f ? scale(f, it.servings) : ZERO;
-      return `<div class="ing"><div><div>${esc(f ? f.name : 'Deleted food')}</div><div class="muted sm">${it.unit === 'g' ? r1(it.amount) + ' g' : r1(it.amount) + ' × ' + esc(f?.serving || 'serving')}</div></div><div class="row gap"><span class="num">${fmt(m.kcal)}</span><button class="x" data-act="rmIng" data-i="${i}" aria-label="Remove">×</button></div></div>`;
+      return `<div class="ing"><div class="grow" style="min-width:0"><div>${esc(f ? f.name : 'Deleted food')}</div><div class="row gap ing-amt"><input class="num-in" inputmode="decimal" value="${r1(it.amount)}" data-input="ingAmt" data-i="${i}" aria-label="Amount"><span class="muted sm">${it.unit === 'g' ? 'g' : '× ' + esc(f?.serving || 'serving')}</span></div></div><div class="row gap"><span class="num" id="ingk-${i}">${fmt(m.kcal)}</span><button class="x" data-act="rmIng" data-i="${i}" aria-label="Remove">×</button></div></div>`;
     }).join('') : '<div class="muted">Add the foods that go into this recipe.</div>'}</div>
     <button class="secondary block" data-act="addIng">+ Add ingredient</button>
     <div class="card" id="rper">${recipePer()}</div>`;
@@ -481,7 +582,7 @@ function viewRecipe(id) {
 }
 function recipePer() {
   const dr = ui.draft, tot = recipeTotals(dr), per = scale(tot, 1 / (num(dr.yields) || 1));
-  return `<h3>Per portion</h3><div class="mgrid"><div><b>${fmt(per.kcal)}</b><span>kcal</span></div><div><b>${r0(per.p)}</b><span>protein</span></div><div><b>${r0(per.c)}</b><span>carbs</span></div><div><b>${r0(per.f)}</b><span>fat</span></div></div><div class="muted sm">Whole recipe: ${fmt(tot.kcal)} kcal</div>`;
+  return `<h3>Per portion</h3><div class="mgrid"><div><b>${fmt(per.kcal)}</b><span>kcal</span></div><div><b>${r0(per.p)}</b><span>protein</span></div><div><b>${r0(per.c)}</b><span>carbs</span></div><div><b>${r0(per.f)}</b><span>fat</span></div><div><b>${r0(per.fib)}</b><span>fiber</span></div></div><div class="muted sm">Whole recipe: ${fmt(tot.kcal)} kcal</div>`;
 }
 
 function viewFoods() {
@@ -520,20 +621,26 @@ function viewMe() {
   const w7 = weightOn(addDays(t, -7)), goal = num(s.goalWeight);
   let h = `<header class="hd"><h1>Me</h1></header>
     <div class="card"><div class="row between" style="align-items:flex-start"><div><h3 style="margin-bottom:4px">Body weight</h3><div class="big num">${last ? r1(last.y) : '—'}<span class="unit"> lb</span></div><div class="muted sm">${last ? relD(last.d) : 'No weigh-ins yet'}</div></div>
-      <form data-submit="logWeight" class="wform"><input name="w" class="num-in" inputmode="decimal" placeholder="lb" value="${esc(S.weights[t] ?? '')}" aria-label="Today's weight"><button class="primary sm">${S.weights[t] != null ? 'Update' : 'Log'}</button></form></div>
+      <form data-submit="logWeight" class="wform2"><input name="w" class="num-in" inputmode="decimal" placeholder="lb" value="${esc(S.weights[t] ?? '')}" aria-label="Weight"><button class="primary sm">Save</button><input type="date" name="d" value="${t}" max="${t}" data-change="wdate" aria-label="Weigh-in date"></form></div>
     <div class="stats">
       <div class="stat"><div class="k">vs 7 days ago</div><div class="v num">${last && w7 && w7.d !== last.d ? `${sign(r1(last.y - w7.y))}${Math.abs(r1(last.y - w7.y))}` : '—'}</div></div>
       <div class="stat"><div class="k">Since start</div><div class="v num">${last && first !== last ? `${sign(r1(last.y - first.y))}${Math.abs(r1(last.y - first.y))}` : '—'}</div></div>
       <div class="stat"><div class="k">To goal</div><div class="v num">${last && goal ? r1(Math.abs(last.y - goal)) : '—'}</div></div></div>
     ${last && goal && first && first.y !== goal ? `<div class="bar goalbar" style="margin-top:14px"><i style="width:${Math.max(0, Math.min(100, (first.y - last.y) / (first.y - goal) * 100))}%"></i></div><div class="muted sm" style="margin-top:4px">${r0(Math.max(0, Math.min(100, (first.y - last.y) / (first.y - goal) * 100)))}% of the way from ${r1(first.y)} to ${fmt(goal)} lb</div>` : ''}
-    ${lineChart(ws.filter(p => p.d >= addDays(t, -180)), { goal: s.goalWeight, unit: ' lb', label: 'Body weight', empty: 'Weigh in on 2+ days to see your trend.' })}
+    ${etaText(ws, goal) ? `<div class="eta">${etaText(ws, goal)}</div>` : ''}
+    ${lineChart(trendPts(ws).filter(p => p.d >= addDays(t, -180)), { goal: s.goalWeight, unit: ' lb', dots: true, label: 'Body weight', empty: 'Weigh in on 2+ days to see your trend.' })}
+    ${ws.length > 1 ? '<div class="muted sm chart-key"><span class="k-line"></span>7-day average <span class="k-dot"></span>daily weigh-ins</div>' : ''}
     ${ws.length ? `<details class="times"><summary>All weigh-ins</summary><div class="list">${ws.slice().reverse().slice(0, 60).map(p => `<div class="row-btn"><span>${relD(p.d)}</span><span class="row gap"><span class="num">${r1(p.y)} lb</span><button class="x" data-act="delWeight" data-d="${p.d}" aria-label="Delete">×</button></span></div>`).join('')}</div></details>` : ''}
     </div>`;
+  const R = s.ranges;
+  const rg = (k, u) => R && R[k] ? `<div class="rng">range ${fmt(R[k][0])}–${fmt(R[k][1])}${u}</div>` : '';
   const row = (label, val) => `<div class="setting"><span>${label}</span><span class="num gv">${val}</span></div>`;
   h += `<div class="card"><div class="card-hd"><h3>Goals</h3><button class="primary sm" data-act="editGoals">Edit</button></div>
+    ${R ? `<div class="note" style="margin-top:0">${planSummary(R, goal)} <button class="linkish" data-act="planner">Recalculate</button></div>` : `<div style="margin-bottom:8px"><button type="button" class="calc-cta" data-act="planner"><b>✦ Work out my targets</b><span>From your weight, goal and training</span></button></div>`}
     ${row('Goal weight', goal ? fmt(goal) + ' lb' : '<span class="muted">Not set</span>')}
-    ${row('Daily calories', `${fmt(calTarget())} kcal${s.calAuto ? ' <span class="muted sm">auto</span>' : ''}`)}
-    ${MAC.map(([lbl, , sk, col]) => row(`<i class="dotc" style="--mc:var(${col})"></i>${lbl}`, (num(s[sk]) || 0) + ' g')).join('')}
+    ${row('Daily calories', `${fmt(calTarget())} kcal${s.calAuto ? ' <span class="muted sm">auto</span>' : ''}${rg('cal', ' kcal')}`)}
+    ${MAC.map(([lbl, k, sk, col]) => row(`<i class="dotc" style="--mc:var(${col})"></i>${lbl}`, (num(s[sk]) || 0) + ' g' + rg(k, ' g'))).join('')}
+    ${row('<i class="dotc" style="--mc:var(--mfib)"></i>Fiber', (num(s.fiber) || 0) + ' g' + rg('fib', ' g'))}
     ${row('Sleep target', fmtHM(num(s.sleepTarget) || 8))}
     <div style="margin-top:12px">${mixHTML(s)}</div></div>
     <div class="card"><h3>Data</h3>
@@ -620,8 +727,9 @@ function exList(q) {
   return h;
 }
 
-function foodPicker(mode) {
+function foodPicker(mode, meal) {
   ui.pickMode = mode; ui.foodCtx = mode;
+  if (mode === 'log') ui.meal = meal || mealNow();
   openSheet(`${sheetHd(mode === 'ing' ? 'Add ingredient' : 'Add food')}
     <input class="search" placeholder="Search your foods${mode === 'log' ? ' & recipes' : ''}…" data-input="fq" autocomplete="off">
     <div class="row gap" style="margin-bottom:4px"><button class="secondary grow sm" data-act="scan" data-mode="${mode}">Scan barcode</button><button class="secondary grow sm" data-act="newFood" data-ctx="${mode}">New food</button></div>
@@ -632,8 +740,9 @@ function foodList(q) {
   const rs = ui.pickMode === 'log' ? S.recipes.map(r => ({ t: 'recipe', o: r, used: r.used || 0 })) : [];
   const fs = S.foods.map(f => ({ t: 'food', o: f, used: f.used || 0 }));
   const all = rs.concat(fs).filter(x => !ql || (x.o.name + ' ' + (x.o.brand || '')).toLowerCase().includes(ql)).sort((a, b) => b.used - a.used || a.o.name.localeCompare(b.o.name));
-  if (!all.length) return `<div class="muted" style="padding:16px 0">${ql ? 'No match. Scan it or add it as a new food.' : 'No foods yet. Scan a barcode or add a new food.'}</div>`;
-  return all.map(x => {
+  const online = ql.length >= 2 ? `<button class="row-btn create" data-act="searchOnline">${ICON.search}Search online for “${esc(q.trim())}”</button>` : '';
+  if (!all.length) return `<div class="muted" style="padding:16px 0 4px">${ql ? 'Not in your foods yet.' : 'No foods yet. Search, scan a barcode or add a new food.'}</div>` + online;
+  return online + all.map(x => {
     const it = x.t === 'recipe' ? recipeItem(x.o) : foodItem(x.o);
     return `<button class="row-btn" data-act="pickItem" data-t="${x.t}" data-id="${x.o.id}"><span>${esc(x.o.name)}<small>${x.t === 'recipe' ? 'Recipe' : esc(x.o.brand || '')}</small></span><span class="muted sm num">${fmt(it.base.kcal)} kcal / ${esc(it.serving)}</span></button>`;
   }).join('');
@@ -641,7 +750,8 @@ function foodList(q) {
 
 function amountSheet(item, opts = {}) {
   const unit = opts.unit || (item.type === 'recipe' ? 'portion' : 'serving');
-  ui.amt = { item, amount: opts.amount ?? 1, unit, editId: opts.editId || null };
+  ui.amt = { item, amount: opts.amount ?? 1, unit, editId: opts.editId || null, meal: opts.meal || ui.meal || mealNow() };
+  const showMeal = opts.editId || ui.pickMode !== 'ing';
   const units = item.type === 'recipe' ? [['portion', 'portion']] : item.type === 'quick' ? [['serving', '× entry']] :
     [['serving', `serving (${item.serving})`]].concat(item.grams ? [['g', 'grams']] : []);
   const backBtn = opts.editId || opts.direct ? '' : `<button class="ghost" data-act="backToPicker">‹</button>`;
@@ -650,13 +760,14 @@ function amountSheet(item, opts = {}) {
     <div class="amt-row"><input id="amt" class="num-in" inputmode="decimal" value="${r1(ui.amt.amount * 100) / 100}" data-input="amt" aria-label="Amount">
       <select data-change="unit" aria-label="Unit">${units.map(([v, l]) => `<option value="${v}" ${v === unit ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
     <div id="amtprev">${amtPrev()}</div>
+    ${showMeal ? `<div class="mealseg">${MEALS.map(([k, l]) => `<button type="button" class="${k === ui.amt.meal ? 'on' : ''}" data-act="setMeal" data-m="${k}">${l}</button>`).join('')}</div>` : ''}
     <button class="primary block" data-act="confirmAmt">${opts.editId ? 'Save' : ui.pickMode === 'ing' && !opts.editId ? 'Add to recipe' : 'Add'}</button>
     ${opts.editId ? `<button class="ghost danger block" data-act="delLog">Delete entry</button>` : ''}`);
 }
 const servingsOf = a => a.unit === 'g' ? (num(a.amount) || 0) / (a.item.grams || 1) : (num(a.amount) || 0);
 function amtPrev() {
   const m = scale(ui.amt.item.base, servingsOf(ui.amt));
-  return `<div class="mgrid"><div><b>${fmt(m.kcal)}</b><span>kcal</span></div><div><b>${r0(m.p)}</b><span>protein</span></div><div><b>${r0(m.c)}</b><span>carbs</span></div><div><b>${r0(m.f)}</b><span>fat</span></div></div>`;
+  return `<div class="mgrid"><div><b>${fmt(m.kcal)}</b><span>kcal</span></div><div><b>${r0(m.p)}</b><span>protein</span></div><div><b>${r0(m.c)}</b><span>carbs</span></div><div><b>${r0(m.f)}</b><span>fat</span></div><div><b>${r0(m.fib)}</b><span>fiber</span></div></div>`;
 }
 
 function foodForm(f = {}, opts = {}) {
@@ -674,7 +785,7 @@ function foodForm(f = {}, opts = {}) {
       <label>Protein (g)<input name="p" value="${v('p')}" inputmode="decimal" placeholder="0"></label>
       <label>Carbs (g)<input name="c" value="${v('c')}" inputmode="decimal" placeholder="0"></label>
       <label>Fat (g)<input name="f" value="${v('f')}" inputmode="decimal" placeholder="0"></label>
-      <span></span>
+      <label>Fiber (g)<input name="fib" value="${v('fib')}" inputmode="decimal" placeholder="0"></label>
       <button class="primary full" style="grid-column:1/-1">${f.id ? 'Save' : 'Save food'}</button>
     </form>
     ${f.id ? `<button class="ghost danger block" data-act="delFood">Delete food</button>` : ''}`);
@@ -727,12 +838,13 @@ function fromOFF(p, code) {
   let base, serving, grams;
   if (sq > 0) {
     const k = sq / 100; grams = sq; serving = p.serving_size || `${sq} g`;
-    base = { kcal: n['energy-kcal_serving'] ?? (k100 || 0) * k, p: n.proteins_serving ?? g('proteins') * k, c: n.carbohydrates_serving ?? g('carbohydrates') * k, f: n.fat_serving ?? g('fat') * k };
+    base = { kcal: n['energy-kcal_serving'] ?? (k100 || 0) * k, p: n.proteins_serving ?? g('proteins') * k, c: n.carbohydrates_serving ?? g('carbohydrates') * k, f: n.fat_serving ?? g('fat') * k, fib: n.fiber_serving ?? g('fiber') * k };
   } else {
     grams = 100; serving = '100 g';
-    base = { kcal: k100 || 0, p: g('proteins'), c: g('carbohydrates'), f: g('fat') };
+    base = { kcal: k100 || 0, p: g('proteins'), c: g('carbohydrates'), f: g('fat'), fib: g('fiber') };
   }
-  return { name: p.product_name || '', brand: (p.brands || '').split(',')[0].trim(), barcode: code, serving, grams: r1(grams), kcal: r0(base.kcal), p: r1(base.p), c: r1(base.c), f: r1(base.f) };
+  const brand = Array.isArray(p.brands) ? (p.brands[0] || '') : String(p.brands || '').split(',')[0];
+  return { name: String(p.product_name || ''), brand: brand.replace(/^[a-z]{2}:/, '').trim(), barcode: code, serving, grams: r1(grams), kcal: r0(base.kcal), p: r1(base.p), c: r1(base.c), f: r1(base.f), fib: r1(base.fib) };
 }
 async function handleCode(raw) {
   const code = String(raw).replace(/\D/g, '');
@@ -818,11 +930,75 @@ const A = {
   },
 
   // fuel
-  addFood: () => foodPicker('log'),
-  logRecipe: d => { ui.pickMode = 'log'; amountSheet(recipeItem(recipeById(d.id)), { direct: true }); },
+  addFood: d => foodPicker('log', d.meal),
+  planner: () => {
+    const p = S.profile, ws = sortedWeights(), last = ws[ws.length - 1];
+    ui.planPace = p.pace || 'moderate';
+    const opt = (o, v) => Object.entries(o).map(([k, [, l]]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('');
+    openSheet(`${sheetHd('Work out my targets')}
+      <form id="planform" data-submit="applyPlan" class="form" autocomplete="off">
+        <div class="full seg2">${[['m', 'Male'], ['f', 'Female']].map(([v, l]) => `<label class="segopt"><input type="radio" name="sex" value="${v}" ${p.sex === v ? 'checked' : ''} data-change="plan"><span>${l}</span></label>`).join('')}</div>
+        <label>Age<input name="age" inputmode="numeric" value="${esc(p.age)}" data-input="plan" placeholder="years"></label>
+        <label>Height<span class="row gap"><input name="ft" inputmode="numeric" value="${esc(p.ft)}" data-input="plan" placeholder="ft"><input name="inch" inputmode="numeric" value="${esc(p.inch)}" data-input="plan" placeholder="in"></span></label>
+        <label>Current weight (lb)<input name="cur" inputmode="decimal" value="${last ? r1(last.y) : ''}" data-input="plan" placeholder="lb"></label>
+        <label>Goal weight (lb)<input name="goal" inputmode="decimal" value="${esc(S.settings.goalWeight)}" data-input="plan" placeholder="lb"></label>
+        <label>Workouts per week<select name="workouts" data-change="plan">${Array.from({ length: 15 }, (_, i) => `<option value="${i}" ${+p.workouts === i ? 'selected' : ''}>${i}</option>`).join('')}</select></label>
+        <label>Rest of your day<select name="daily" data-change="plan">${opt(DAILY, p.daily)}</select></label>
+        <div class="full"><div class="flabel">Pace</div><div class="paces" id="paces"></div></div>
+        <div class="full" id="planres"></div>
+        <button class="primary full" id="applybtn">Apply these targets</button>
+        <p class="full muted sm" style="margin:0">Estimates from standard formulas (Mifflin-St Jeor plus your activity). Everyone's body differs, so watch your weekly trend and recalculate as your weight changes. If you have a medical condition, check with a doctor or dietitian.</p>
+      </form>`);
+    planUpdate();
+  },
+  pickPace: d => { ui.planPace = d.p; planUpdate(); },
+  setMeal: d => { ui.amt.meal = d.m; document.querySelectorAll('.mealseg button').forEach(b => b.classList.toggle('on', b.dataset.m === d.m)); },
+  copyDay: () => {
+    const d = ui.fuelDate, y = S.log.filter(e => e.date === addDays(d, -1));
+    y.forEach(e => S.log.push({ ...e, id: uid(), date: d }));
+    save(); toast(`Copied ${plural(y.length, 'item')} from yesterday`); render();
+  },
+  fillSet: d => {
+    const day = ui.trainDate, e = S.workouts[day][+d.i], prev = lastSetsBefore(e.exId, day);
+    if (!prev) { toast('No earlier numbers for this exercise yet'); return; }
+    const src = prev[+d.j] || prev[prev.length - 1], st = e.sets[+d.j];
+    st.w = src.w; st.r = src.r; save(); render();
+  },
+  repeatSession: d => {
+    const day = ui.trainDate, src = (S.workouts[d.d] || []).filter(e => e.sets.some(validSet));
+    const dest = S.workouts[day] = S.workouts[day] || [];
+    let n = 0;
+    src.forEach(e => { if (!dest.some(x => x.exId === e.exId)) { dest.push({ exId: e.exId, sets: e.sets.filter(validSet).map(() => ({ w: '', r: '' })) }); n++; } });
+    save(); toast(n ? `Added ${plural(n, 'exercise')}` : 'Those exercises are already here');
+    if (location.hash !== '#train') go('#train', true); else render();
+    window.scrollTo(0, 0);
+  },
+  searchOnline: async () => {
+    const q = ($('.sheet .search')?.value || '').trim(); if (!q) return;
+    if (!navigator.onLine) { toast('Online search needs a connection'); return; }
+    $('#flist').innerHTML = `<div class="spinner"></div><div class="muted center sm">Searching for “${esc(q)}”…</div>`;
+    const F = OFF_FIELDS + ',code', qs = encodeURIComponent(q);
+    let list = null;
+    for (const u of [`https://search.openfoodfacts.org/search?q=${qs}&page_size=25&fields=${F}`, `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${qs}&search_simple=1&action=process&json=1&page_size=25&fields=${F}`]) {
+      try {
+        const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 9000);
+        const r = await fetch(u, { signal: ctl.signal }); clearTimeout(to);
+        const j = await r.json(); list = j.hits || j.products || null;
+        if (list) break;
+      } catch (e) { /* try next */ }
+    }
+    if (!sheetOpen || !$('#flist')) return;
+    const good = (list || []).filter(p => p.product_name && p.nutriments && (p.nutriments['energy-kcal_100g'] != null || p.nutriments.energy_100g != null));
+    ui.online = good;
+    $('#flist').innerHTML = good.length
+      ? `<div class="group-label">From Open Food Facts</div>` + good.map((p, i) => { const f = fromOFF(p, p.code || ''); return `<button class="row-btn" data-act="pickOnline" data-i="${i}"><span>${esc(f.name)}<small>${esc(f.brand)}</small></span><span class="muted sm num">${fmt(f.kcal)} kcal / ${esc(f.serving)}</span></button>`; }).join('')
+      : `<div class="muted" style="padding:16px 0">${list ? 'Nothing found. Try other words, or add it as a new food.' : 'Couldn’t reach the food database. Try again in a moment.'}</div>`;
+  },
+  pickOnline: d => { const p = ui.online[+d.i]; foodForm(fromOFF(p, p.code || ''), { note: 'From Open Food Facts. Check the numbers against the label, then save — after that it works offline.' }); },
+  logRecipe: d => { ui.pickMode = 'log'; ui.meal = mealNow(); amountSheet(recipeItem(recipeById(d.id)), { direct: true }); },
   editGoals: () => {
     const s = S.settings, v = k => esc(s[k] ?? '');
-    openSheet(`${sheetHd('Goals')}<form data-submit="saveGoals" class="form" id="goalform" autocomplete="off">
+    openSheet(`${sheetHd('Goals')}<button type="button" class="calc-cta" data-act="planner"><b>✦ Work out my targets</b><span>From your weight, goal and training</span></button><form data-submit="saveGoals" class="form" id="goalform" autocomplete="off">
       <label class="full">Goal weight (lb)<input name="goalWeight" inputmode="decimal" value="${v('goalWeight')}" placeholder="e.g. 185"></label>
       <label><span><i class="dotc" style="--mc:var(--mp)"></i>Protein (g)</span><input name="protein" inputmode="decimal" value="${v('protein')}" data-input="goalM"></label>
       <label><span><i class="dotc" style="--mc:var(--mcb)"></i>Carbs (g)</span><input name="carbs" inputmode="decimal" value="${v('carbs')}" data-input="goalM"></label>
@@ -830,11 +1006,12 @@ const A = {
       <label>Daily calories<input name="calories" id="gcal" inputmode="decimal" value="${s.calAuto ? macroKcal(s) : v('calories')}" ${s.calAuto ? 'readonly' : ''}></label>
       <label class="full switch"><input type="checkbox" name="calAuto" data-change="calAuto" ${s.calAuto ? 'checked' : ''}><span>Work out calories from macros<br><span class="muted">protein×4 + carbs×4 + fat×9</span></span></label>
       <div class="full" id="gmix">${mixHTML(s)}</div>
-      <label class="full">Sleep target (hours)<input name="sleepTarget" inputmode="decimal" value="${v('sleepTarget')}"></label>
+      <label><span><i class="dotc" style="--mc:var(--mfib)"></i>Fiber (g)</span><input name="fiber" inputmode="decimal" value="${v('fiber')}"></label>
+      <label>Sleep target (hrs)<input name="sleepTarget" inputmode="decimal" value="${v('sleepTarget')}"></label>
       <button class="primary" style="grid-column:1/-1">Save goals</button></form>`);
   },
   addIng: () => foodPicker('ing'),
-  scan: d => { if (d.mode) ui.pickMode = d.mode; ui.foodCtx = ui.pickMode; scanSheet(); },
+  scan: d => { if (d.mode) ui.pickMode = d.mode; if (d.mode === 'log') ui.meal = mealNow(); ui.foodCtx = ui.pickMode; scanSheet(); },
   newFood: d => { ui.foodCtx = d.ctx || 'log'; if (d.ctx && d.ctx !== 'manage') ui.pickMode = d.ctx; foodForm({}); },
   editFood: d => { ui.foodCtx = 'manage'; foodForm({ ...foodById(d.id) }); },
   delFood: () => {
@@ -853,14 +1030,15 @@ const A = {
       <label class="full">Label<input name="name" placeholder="optional, e.g. Restaurant dinner"></label>
       <label class="full">Calories<input name="kcal" inputmode="decimal" required placeholder="kcal"></label>
       <label>Protein (g)<input name="p" inputmode="decimal" placeholder="0"></label><label>Carbs (g)<input name="c" inputmode="decimal" placeholder="0"></label>
-      <label>Fat (g)<input name="f" inputmode="decimal" placeholder="0"></label><span></span>
+      <label>Fat (g)<input name="f" inputmode="decimal" placeholder="0"></label><label>Fiber (g)<input name="fib" inputmode="decimal" placeholder="0"></label>
+      <label class="full">Meal<select name="meal">${MEALS.map(([k, l]) => `<option value="${k}" ${k === mealNow() ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="primary" style="grid-column:1/-1">Add</button></form>`);
   },
   editLog: d => {
     const e = S.log.find(x => x.id === d.id); if (!e) return;
     const k = e.servings || 1;
-    amountSheet({ type: e.type, ref: e.ref, name: e.name, serving: e.serving || 'entry', grams: e.grams || null, base: { kcal: e.kcal / k, p: e.p / k, c: e.c / k, f: e.f / k } },
-      { amount: e.amount, unit: e.unit || 'serving', editId: e.id });
+    amountSheet({ type: e.type, ref: e.ref, name: e.name, serving: e.serving || 'entry', grams: e.grams || null, base: { kcal: e.kcal / k, p: e.p / k, c: e.c / k, f: e.f / k, fib: (e.fib || 0) / k } },
+      { amount: e.amount, unit: e.unit || 'serving', editId: e.id, meal: mealOf(e) });
   },
   confirmAmt: () => {
     const a = ui.amt, sv = servingsOf(a);
@@ -868,14 +1046,14 @@ const A = {
     const m = scale(a.item.base, sv);
     if (a.editId) {
       const e = S.log.find(x => x.id === a.editId);
-      Object.assign(e, { amount: num(a.amount), unit: a.unit, servings: sv, kcal: m.kcal, p: m.p, c: m.c, f: m.f });
+      Object.assign(e, { amount: num(a.amount), unit: a.unit, servings: sv, kcal: m.kcal, p: m.p, c: m.c, f: m.f, fib: m.fib, meal: a.meal });
       save(); closeSheet(); render(); return;
     }
     if (ui.pickMode === 'ing') {
       ui.draft.items.push({ foodId: a.item.ref, amount: num(a.amount), unit: a.unit, servings: sv });
       closeSheet(); render(); return;
     }
-    S.log.push({ id: uid(), date: ui.fuelDate, type: a.item.type, ref: a.item.ref, name: a.item.name, serving: a.item.serving, grams: a.item.grams, amount: num(a.amount), unit: a.unit, servings: sv, kcal: m.kcal, p: m.p, c: m.c, f: m.f });
+    S.log.push({ id: uid(), date: ui.fuelDate, type: a.item.type, ref: a.item.ref, name: a.item.name, serving: a.item.serving, grams: a.item.grams, amount: num(a.amount), unit: a.unit, servings: sv, kcal: m.kcal, p: m.p, c: m.c, f: m.f, fib: m.fib, meal: a.meal });
     const src = a.item.type === 'recipe' ? recipeById(a.item.ref) : foodById(a.item.ref);
     if (src) src.used = Date.now();
     save(); closeSheet(); toast(`Added ${a.item.name}`);
@@ -925,7 +1103,7 @@ const A = {
         const d = JSON.parse(await inp.files[0].text());
         if (!d || d.v !== 1 || !d.settings) throw new Error('bad');
         if (!confirm('Replace everything on this phone with this backup?')) return;
-        const f = fresh(); S = Object.assign(f, d, { settings: Object.assign(f.settings, d.settings) });
+        const f = fresh(); S = Object.assign(f, d, { settings: Object.assign(f.settings, d.settings), profile: Object.assign(f.profile, d.profile || {}) });
         save(); toast('Backup restored'); render();
       } catch (e) { toast('That file isn’t a Hone backup'); }
     };
@@ -950,6 +1128,14 @@ const INPUT = {
   fq: t => { $('#flist').innerHTML = foodList(t.value); },
   amt: t => { ui.amt.amount = t.value; $('#amtprev').innerHTML = amtPrev(); },
   rname: t => { ui.draft.name = t.value; },
+  plan: () => planUpdate(),
+  ingAmt: t => {
+    const i = +t.dataset.i, it = ui.draft.items[i], f = foodById(it.foodId), v = num(t.value);
+    if (v == null) return;
+    it.amount = v; it.servings = it.unit === 'g' ? v / (num(f?.grams) || 1) : v;
+    const k = $('#ingk-' + i); if (k && f) k.textContent = fmt(scale(f, it.servings).kcal);
+    $('#rper').innerHTML = recipePer();
+  },
   goalM: t => {
     const f = t.form, s = { protein: f.protein.value, carbs: f.carbs.value, fat: f.fat.value };
     if (f.calAuto.checked) f.calories.value = macroKcal(s);
@@ -964,6 +1150,8 @@ const CHANGE = {
     a.amount = r1(a.unit === 'g' ? sv * a.item.grams : sv);
     $('#amt').value = a.amount; $('#amtprev').innerHTML = amtPrev();
   },
+  plan: () => planUpdate(),
+  wdate: t => { const f = t.form, v = S.weights[t.value]; f.w.value = v != null ? v : ''; },
   calAuto: t => {
     const f = t.form; f.calories.readOnly = t.checked;
     if (t.checked) f.calories.value = macroKcal({ protein: f.protein.value, carbs: f.carbs.value, fat: f.fat.value });
@@ -982,24 +1170,36 @@ const SUBMIT = {
     const kcal = num(g('kcal'));
     if (!g('name') || kcal == null) { toast('Name and calories are required'); return; }
     const old = ui.foodEdit || {};
-    const food = { id: old.id || uid(), name: g('name'), brand: g('brand'), barcode: g('barcode').replace(/\D/g, ''), serving: g('serving') || '1 serving', grams: num(g('grams')), kcal, p: num(g('p')) || 0, c: num(g('c')) || 0, f: num(g('f')) || 0, used: old.used || 0 };
+    const food = { id: old.id || uid(), name: g('name'), brand: g('brand'), barcode: g('barcode').replace(/\D/g, ''), serving: g('serving') || '1 serving', grams: num(g('grams')), kcal, p: num(g('p')) || 0, c: num(g('c')) || 0, f: num(g('f')) || 0, fib: num(g('fib')) || 0, used: old.used || 0 };
     const i = S.foods.findIndex(x => x.id === food.id);
     if (i >= 0) S.foods[i] = food; else S.foods.push(food);
     save();
     if (ui.foodCtx === 'manage') { closeSheet(); toast('Food saved'); render(); }
     else amountSheet(foodItem(food));
   },
+  applyPlan: f => {
+    const st = planRead(), res = st && computePlan(st.p, st.cur, st.goal);
+    if (!res) { toast('Fill in the missing details first'); return; }
+    Object.assign(S.profile, st.p);
+    const s = S.settings;
+    Object.assign(s, { protein: res.pro[1], carbs: res.carb[1], fat: res.fat[1], fiber: res.fib[1], calAuto: true, goalWeight: res.goal || '' });
+    s.calories = macroKcal(s);
+    s.ranges = { made: today(), mode: res.mode, weekly: res.weekly, date: res.date, tdee: res.tdee, cal: [res.cal - 100, res.cal + 100], p: [res.pro[0], res.pro[2]], c: [res.carb[0], res.carb[2]], f: [res.fat[0], res.fat[2]], fib: [res.fib[0], res.fib[2]] };
+    const last = sortedWeights().pop();
+    if (!last || r1(last.y) !== r1(st.cur)) S.weights[today()] = r1(st.cur);
+    save(); closeSheet(); toast('Targets applied'); render();
+  },
   saveGoals: f => {
     const g = k => { const v = num(f[k].value); return v == null ? '' : v; };
     const s = S.settings;
-    Object.assign(s, { goalWeight: g('goalWeight'), protein: g('protein'), carbs: g('carbs'), fat: g('fat'), sleepTarget: g('sleepTarget') || 8, calAuto: f.calAuto.checked });
+    Object.assign(s, { goalWeight: g('goalWeight'), fiber: g('fiber'), protein: g('protein'), carbs: g('carbs'), fat: g('fat'), sleepTarget: g('sleepTarget') || 8, calAuto: f.calAuto.checked });
     s.calories = s.calAuto ? macroKcal(s) : g('calories');
     save(); closeSheet(); toast('Goals saved'); render();
   },
   saveQuick: f => {
     const fd = new FormData(f), kcal = num(fd.get('kcal'));
     if (kcal == null) { toast('Enter calories'); return; }
-    S.log.push({ id: uid(), date: ui.fuelDate, type: 'quick', ref: null, name: (fd.get('name') || '').toString().trim() || 'Quick add', serving: 'entry', grams: null, amount: 1, unit: 'serving', servings: 1, kcal, p: num(fd.get('p')) || 0, c: num(fd.get('c')) || 0, f: num(fd.get('f')) || 0 });
+    S.log.push({ id: uid(), date: ui.fuelDate, type: 'quick', ref: null, name: (fd.get('name') || '').toString().trim() || 'Quick add', serving: 'entry', grams: null, amount: 1, unit: 'serving', servings: 1, kcal, p: num(fd.get('p')) || 0, c: num(fd.get('c')) || 0, f: num(fd.get('f')) || 0, fib: num(fd.get('fib')) || 0, meal: String(fd.get('meal') || mealNow()) });
     save(); closeSheet(); render();
   },
   manualCode: f => { stopScan(); handleCode(new FormData(f).get('code')); },
@@ -1009,9 +1209,10 @@ const SUBMIT = {
     closeSheet(); render();
   },
   logWeight: f => {
-    const v = num(new FormData(f).get('w'));
+    const fd = new FormData(f), v = num(fd.get('w'));
+    let d = String(fd.get('d') || today()); if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d > today()) d = today();
     if (!(v > 0)) { toast('Enter your weight'); return; }
-    S.weights[today()] = r1(v); save(); toast('Weigh-in saved'); render();
+    S.weights[d] = r1(v); save(); toast(`Weigh-in saved for ${relD(d)}`); render();
   },
   sleepTimes: f => {
     const fd = new FormData(f), [bh, bm] = String(fd.get('bed')).split(':').map(Number), [wh, wm] = String(fd.get('wake')).split(':').map(Number);
